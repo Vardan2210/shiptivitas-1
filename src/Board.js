@@ -4,15 +4,16 @@ import 'dragula/dist/dragula.css';
 import Swimlane from './Swimlane';
 import './Board.css';
 
+const API_URL = 'http://localhost:3001/api/v1/clients';
+
 export default class Board extends React.Component {
   constructor(props) {
     super(props);
-    const clients = this.getClients();
     this.state = {
       clients: {
-        backlog: clients.filter(client => !client.status || client.status === 'backlog'),
-        inProgress: clients.filter(client => client.status && client.status === 'in-progress'),
-        complete: clients.filter(client => client.status && client.status === 'complete'),
+        backlog: [],
+        inProgress: [],
+        complete: [],
       }
     }
     this.swimlanes = {
@@ -21,34 +22,124 @@ export default class Board extends React.Component {
       complete: React.createRef(),
     }
   }
-  getClients() {
-    return [
-      ['1','Stark, White and Abbott','Cloned Optimal Architecture', 'in-progress'],
-      ['2','Wiza LLC','Exclusive Bandwidth-Monitored Implementation', 'complete'],
-      ['3','Nolan LLC','Vision-Oriented 4Thgeneration Graphicaluserinterface', 'backlog'],
-      ['4','Thompson PLC','Streamlined Regional Knowledgeuser', 'in-progress'],
-      ['5','Walker-Williamson','Team-Oriented 6Thgeneration Matrix', 'in-progress'],
-      ['6','Boehm and Sons','Automated Systematic Paradigm', 'backlog'],
-      ['7','Runolfsson, Hegmann and Block','Integrated Transitional Strategy', 'backlog'],
-      ['8','Schumm-Labadie','Operative Heuristic Challenge', 'backlog'],
-      ['9','Kohler Group','Re-Contextualized Multi-Tasking Attitude', 'backlog'],
-      ['10','Romaguera Inc','Managed Foreground Toolset', 'backlog'],
-      ['11','Reilly-King','Future-Proofed Interactive Toolset', 'complete'],
-      ['12','Emard, Champlin and Runolfsdottir','Devolved Needs-Based Capability', 'backlog'],
-      ['13','Fritsch, Cronin and Wolff','Open-Source 3Rdgeneration Website', 'complete'],
-      ['14','Borer LLC','Profit-Focused Incremental Orchestration', 'backlog'],
-      ['15','Emmerich-Ankunding','User-Centric Stable Extranet', 'in-progress'],
-      ['16','Willms-Abbott','Progressive Bandwidth-Monitored Access', 'in-progress'],
-      ['17','Brekke PLC','Intuitive User-Facing Customerloyalty', 'complete'],
-      ['18','Bins, Toy and Klocko','Integrated Assymetric Software', 'backlog'],
-      ['19','Hodkiewicz-Hayes','Programmable Systematic Securedline', 'backlog'],
-      ['20','Murphy, Lang and Ferry','Organized Explicit Access', 'backlog'],
-    ].map(companyDetails => ({
-      id: companyDetails[0],
-      name: companyDetails[1],
-      description: companyDetails[2],
-      status: companyDetails[3],
-    }));
+  groupClients(list) {
+    const clients = {
+      backlog: [],
+      inProgress: [],
+      complete: [],
+    };
+    list.forEach(client => {
+      if (client.status === 'in-progress') {
+        clients.inProgress.push(client);
+      } else if (client.status === 'complete') {
+        clients.complete.push(client);
+      } else {
+        clients.backlog.push(client);
+      }
+    });
+    const byPriority = (a, b) => a.priority - b.priority;
+    clients.backlog.sort(byPriority);
+    clients.inProgress.sort(byPriority);
+    clients.complete.sort(byPriority);
+    return clients;
+  }
+  loadClients() {
+    return fetch(API_URL)
+      .then(response => response.json())
+      .then(list => this.setState({ clients: this.groupClients(list) }));
+  }
+  componentDidMount() {
+    this.drake = Dragula([
+      this.swimlanes.backlog.current,
+      this.swimlanes.inProgress.current,
+      this.swimlanes.complete.current,
+    ]);
+    this.drake.on('drop', (el, target, source, sibling) => this.handleDrop(el, target, source, sibling));
+    this.loadClients();
+  }
+  componentWillUnmount() {
+    if (this.drake) {
+      this.drake.destroy();
+    }
+  }
+  laneFor(container) {
+    if (container === this.swimlanes.backlog.current) {
+      return 'backlog';
+    }
+    if (container === this.swimlanes.inProgress.current) {
+      return 'inProgress';
+    }
+    if (container === this.swimlanes.complete.current) {
+      return 'complete';
+    }
+    return null;
+  }
+  handleDrop(el, target, source, sibling) {
+    const sourceLane = this.laneFor(source);
+    const targetLane = this.laneFor(target);
+    if (!sourceLane || !targetLane) {
+      return;
+    }
+
+    const statusByLane = {
+      backlog: 'backlog',
+      inProgress: 'in-progress',
+      complete: 'complete',
+    };
+    const clients = {
+      backlog: this.state.clients.backlog.slice(),
+      inProgress: this.state.clients.inProgress.slice(),
+      complete: this.state.clients.complete.slice(),
+    };
+    const cardId = el.getAttribute('data-id');
+    const sameId = (client, id) => String(client.id) === String(id);
+    const fromList = clients[sourceLane];
+    const fromIndex = fromList.findIndex(client => sameId(client, cardId));
+    if (fromIndex === -1) {
+      return;
+    }
+
+    const status = statusByLane[targetLane];
+    const moved = Object.assign({}, fromList[fromIndex], { status });
+    fromList.splice(fromIndex, 1);
+
+    const toList = clients[targetLane];
+    let toIndex = toList.length;
+    if (sibling) {
+      const siblingIndex = toList.findIndex(client => sameId(client, sibling.getAttribute('data-id')));
+      if (siblingIndex >= 0) {
+        toIndex = siblingIndex;
+      }
+    }
+    toList.splice(toIndex, 0, moved);
+
+    const withPriority = (list, laneStatus) => list.map((client, index) => (
+      Object.assign({}, client, { status: laneStatus, priority: index + 1 })
+    ));
+    if (sourceLane === targetLane) {
+      clients[targetLane] = withPriority(toList, status);
+    } else {
+      clients[sourceLane] = withPriority(fromList, statusByLane[sourceLane]);
+      clients[targetLane] = withPriority(toList, status);
+    }
+
+    // Dragula already moved the DOM node. Put it back so React can render the new order.
+    this.drake.cancel(true);
+    this.setState({ clients });
+
+    fetch(`${API_URL}/${cardId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status, priority: toIndex + 1 }),
+    })
+      .then(response => {
+        if (!response.ok) {
+          throw new Error('Failed to save client position');
+        }
+        return response.json();
+      })
+      .then(list => this.setState({ clients: this.groupClients(list) }))
+      .catch(() => this.loadClients());
   }
   renderSwimlane(name, clients, ref) {
     return (
